@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 
 from langchain_openai import ChatOpenAI
 
@@ -40,6 +41,19 @@ def get_helper_llm():
     return helper_llm
 
 
+def invoke_with_retry(llm, prompt, attempts=4):
+    """Call the LLM, retrying with back-off: the course API gateway occasionally rejects a valid call (401/429/timeout)."""
+    for attempt in range(attempts):
+        try:
+            return llm.invoke(prompt)
+        except Exception as exc:
+            if attempt == attempts - 1:
+                raise
+            wait = 5 * 3 ** attempt                      # 5s, 15s, 45s
+            print(f"LLM call failed ({type(exc).__name__}); retrying in {wait}s")
+            time.sleep(wait)
+
+
 def parse_json_list(text):
     """Pull the first JSON list out of an LLM reply (tolerates code fences and extra words)."""
     match = re.search(r"\[.*\]", text, flags=re.S)
@@ -64,7 +78,7 @@ Never add a property name or code that the question does not mention.
 Return only a JSON list of strings.
 
 Question: {query}"""
-    queries = [q for q in parse_json_list(llm.invoke(prompt).content) if isinstance(q, str) and q.strip()]
+    queries = [q for q in parse_json_list(invoke_with_retry(llm, prompt).content) if isinstance(q, str) and q.strip()]
     return queries[:n]
 
 
@@ -93,7 +107,7 @@ Question: {query}
 Passages:
 {numbered}"""
     ids = []
-    for value in parse_json_list(llm.invoke(prompt).content):
+    for value in parse_json_list(invoke_with_retry(llm, prompt).content):
         try:
             i = int(value)
         except (TypeError, ValueError):
@@ -137,7 +151,7 @@ Retrieved Policy Information:
 
 Answer:
 """
-    return model.invoke(prompt)
+    return invoke_with_retry(model, prompt)
 
 
 def retrieve(query: str, k: int = 6, vectorstore=None, candidates: int = 16) -> list[str]:
